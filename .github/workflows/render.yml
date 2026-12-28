@@ -49,6 +49,7 @@ jobs:
         run: |
           unzip -q diomede-video*.zip -d project
           cd project
+          sed -i -e 's/Math.floor(cam.z + 0.25)/Math.ceil(cam.z)/' -e 's/brightness(0.85) contrast(1.08) saturate(0.9)/brightness(1.35) contrast(1) saturate(1.05)/' -e 's/260px 60px rgba(0,0,0,.55)/220px 30px rgba(0,0,0,.3)/' src/TileLayer.tsx src/Video.tsx
           npm ci
           npx remotion browser ensure
       - name: Render part ${{ matrix.i }}

@@ -1,0 +1,85 @@
+name: Render Video
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preview = first 10 seconds, full = whole video"
+        type: choice
+        options: [preview, full]
+        default: preview
+
+env:
+  TOTAL: 6347   # 211.57s x 30fps
+  CHUNKS: 12
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+    steps:
+      - id: p
+        run: |
+          if [ "${{ inputs.mode }}" = "preview" ]; then
+            echo 'matrix={"include":[{"i":"00","range":"0-299"}]}' >> "$GITHUB_OUTPUT"
+          else
+            SIZE=$(( (TOTAL + CHUNKS - 1) / CHUNKS ))
+            LIST=""
+            for n in $(seq 0 $((CHUNKS - 1))); do
+              A=$(( n * SIZE )); B=$(( A + SIZE - 1 ))
+              if [ $B -ge $TOTAL ]; then B=$(( TOTAL - 1 )); fi
+              LIST="$LIST{\"i\":\"$(printf %02d $n)\",\"range\":\"$A-$B\"},"
+            done
+            echo "matrix={\"include\":[${LIST%,}]}" >> "$GITHUB_OUTPUT"
+          fi
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Unzip and install
+        run: |
+          unzip -q diomede-video*.zip -d project
+          cd project
+          npm ci
+          npx remotion browser ensure
+      - name: Render part ${{ matrix.i }}
+        working-directory: project
+        run: npx remotion render src/index.ts Diomede out/part-${{ matrix.i }}.mp4 --frames=${{ matrix.range }} --muted --crf=23 --concurrency=2 --timeout=120000
+      - uses: actions/upload-artifact@v7
+        with:
+          name: part-${{ matrix.i }}
+          path: project/out/part-${{ matrix.i }}.mp4
+          retention-days: 1
+          compression-level: 0
+
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: part-*
+          path: parts
+          merge-multiple: true
+      - name: Join parts and add voice
+        run: |
+          which ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          unzip -q -j diomede-video*.zip public/voice.mp3 -d .
+          for f in parts/part-*.mp4; do echo "file '$f'"; done > list.txt
+          ffmpeg -f concat -safe 0 -i list.txt -i voice.mp3 -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -shortest -movflags +faststart diomede.mp4
+      - uses: actions/upload-artifact@v7
+        with:
+          name: diomede-final
+          path: diomede.mp4
+          retention-days: 3
+          compression-level: 0
